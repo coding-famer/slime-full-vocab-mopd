@@ -1,5 +1,26 @@
 # slime
 
+> [!NOTE]
+> slime-based full-vocabulary Multi-teacher OPD (MOPD) inspired by the DeepSeek-V4 paper. 
+>
+> Just for interest.
+>
+> Good for small to medium models and a small number of teacher checkpoints.
+>
+> **Features**
+> - Captures teacher last-layer hidden states during the Megatron teacher forward pass.
+> - Reconstructs teacher logits on demand from cached hidden states and the teacher LM head.
+> - Uses slime's existing checkpoint loading and onload/offload (so is limited by the CPU memory), rather than DeepSeek's large-scale distributed teacher storage system.
+> - Computes full-vocabulary reverse KL as a differentiable auxiliary training loss.
+> - Uses tiled KL computation to avoid long-lived full `[tokens, vocab]` logits.
+>
+> **TODO** (compared to DeepSeek-V4)
+> - Move teacher hidden states, LM heads, and teacher checkpoints to a more scalable storage/cache layer instead of keeping them primarily in process memory.
+> - Replace the PyTorch tiled KL path with a specialized fused kernel, e.g. TileLang, for better throughput and lower temporary memory usage.
+> - Add asynchronous prefetch/offload for teacher weights, hidden states, and prediction heads.
+> - Add teacher-index-based batching so samples are grouped by teacher during data dispatch.
+
+
 [中文版](./README_zh.md)
 
 [![Documentation](https://img.shields.io/badge/docs-latest-brightgreen.svg?style=flat)](https://thudm.github.io/slime/)
