@@ -749,6 +749,11 @@ class RolloutManager:
         if samples[0].teacher_log_probs is not None:
             train_data["teacher_log_probs"] = [sample.teacher_log_probs for sample in samples]
 
+        if any(s.metadata and "teacher_id" in s.metadata for s in samples):
+            train_data["teacher_ids"] = [
+                s.metadata["teacher_id"] if s.metadata and "teacher_id" in s.metadata else 0 for s in samples
+            ]
+
         return train_data
 
     def set_train_parallel_config(self, config: dict):
@@ -798,6 +803,7 @@ class RolloutManager:
                 "rollout_routed_experts",
                 "prompt",
                 "teacher_log_probs",
+                "teacher_ids",
             ]:
                 if key not in data:
                     continue
