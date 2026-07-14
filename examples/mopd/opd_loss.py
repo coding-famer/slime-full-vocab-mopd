@@ -24,7 +24,7 @@ The teacher hidden states (``batch["teacher_response_hidden_states"]``) and per-
 lm_head weights live in ``TeacherHeadRegistry``. This loss only consumes them.
 """
 
-from slime_plugins.opd_full_vocab.loss import compute_full_vocab_kl_loss, compute_multi_teacher_kl_loss
+from slime_plugins.opd_full_vocab.kl import compute_full_vocab_kl_per_token, compute_multi_teacher_kl_per_token
 from slime_plugins.opd_full_vocab.registry import TeacherHeadRegistry
 
 
@@ -44,28 +44,27 @@ def opd_loss_function(args, batch, logits, sum_of_sample_mean):
     teacher_ids = batch.get("teacher_ids")
     if teacher_ids is None or getattr(args, "num_opd_teachers", 1) <= 1:
         teacher_weight = TeacherHeadRegistry.get("teacher")
-        kl = compute_full_vocab_kl_loss(
+        kl_per_token = compute_full_vocab_kl_per_token(
             student_logits=logits,
             teacher_hs=batch["teacher_response_hidden_states"],
             teacher_weight=teacher_weight,
             total_lengths=total_lengths,
             response_lengths=response_lengths,
-            loss_masks=batch["loss_masks"],
             tile_size=args.opd_full_vocab_kl_tile_size,
             alpha=args.opd_full_vocab_kl_alpha,
         )
     else:
-        kl = compute_multi_teacher_kl_loss(
+        kl_per_token = compute_multi_teacher_kl_per_token(
             student_logits=logits,
             teacher_hs=batch["teacher_response_hidden_states"],
             teacher_ids=teacher_ids,
             total_lengths=total_lengths,
             response_lengths=response_lengths,
-            loss_masks=batch["loss_masks"],
             tile_size=args.opd_full_vocab_kl_tile_size,
             alpha=args.opd_full_vocab_kl_alpha,
         )
 
+    kl = sum_of_sample_mean(kl_per_token)
     loss = coef * kl
     return loss, {
         "loss": loss.clone().detach(),

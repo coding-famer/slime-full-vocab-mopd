@@ -1,4 +1,4 @@
-"""Differentiable full-vocabulary KL loss for OPD (as auxiliary training loss)."""
+"""Differentiable full-vocabulary KL primitives for OPD."""
 
 from __future__ import annotations
 
@@ -111,31 +111,32 @@ def _build_response_indices(
     return torch.tensor(resp_indices, device=device, dtype=torch.long)
 
 
-def compute_full_vocab_kl_loss(
+def compute_full_vocab_kl_per_token(
     student_logits: torch.Tensor,
     teacher_hs: list[torch.Tensor],
     teacher_weight: torch.Tensor,
     total_lengths: list[int],
     response_lengths: list[int],
-    loss_masks: list[torch.Tensor],
     tile_size: int = 128,
     alpha: float = 0.0,
 ) -> torch.Tensor:
-    """Differentiable full-vocab KL loss.
+    """Compute differentiable full-vocab KL values for each response token.
 
     Uses flat tiling over response positions with per-tile index-select on student logits.
     Each TP rank computes partial KL over its V/tp shard — no all_reduce on KL values.
     Gradient flows through student log_softmax via vocab_parallel_log_softmax backward.
+
+    Returns values in the original sample/response order. The caller owns masking and
+    reduction so it can preserve the framework's rollout and micro-batch semantics.
     """
     logits_flat = student_logits.squeeze(0)  # [T_padded, V/tp], view, has grad
 
     # 1. Precompute response position indices
     resp_indices = _build_response_indices(total_lengths, response_lengths, logits_flat.device)
 
-    # 2. Cat teacher hs and loss_masks
+    # 2. Cat teacher hidden states in original sample order
     teacher_hs_flat = torch.cat(teacher_hs, dim=0)  # [T_resp_total, D]
     teacher_weight = teacher_weight.to(device=teacher_hs_flat.device)
-    loss_mask_flat = torch.cat(loss_masks, dim=0)  # [T_resp_total]
 
     T_resp = resp_indices.size(0)
 
@@ -157,9 +158,8 @@ def compute_full_vocab_kl_loss(
         # Local partial KL (V/tp terms only — DO NOT all_reduce)
         kl_tiles.append(_compute_tile_kl(s_lp, t_lp, alpha))
 
-    # 4. Concat preserves autograd + masked mean
-    kl_per_token = torch.cat(kl_tiles)
-    return (kl_per_token * loss_mask_flat).sum() / loss_mask_flat.sum().clamp(min=1)
+    # 4. Concat preserves autograd and the original response-token order.
+    return torch.cat(kl_tiles)
 
 
 def _build_response_indices_for_subset(
@@ -188,29 +188,26 @@ def _build_response_indices_for_subset(
     return torch.tensor(resp_indices, device=device, dtype=torch.long)
 
 
-def compute_multi_teacher_kl_loss(
+def compute_multi_teacher_kl_per_token(
     student_logits: torch.Tensor,
     teacher_hs: list[torch.Tensor],
     teacher_ids: list[int],
     total_lengths: list[int],
     response_lengths: list[int],
-    loss_masks: list[torch.Tensor],
     tile_size: int = 128,
     alpha: float = 0.0,
 ) -> torch.Tensor:
-    """Multi-teacher full-vocab KL: per-teacher outer loop with global resp_indices.
+    """Compute multi-teacher KL values in the original sample/response order.
 
     Groups samples by teacher_id, computes KL for each group using
     the corresponding teacher's lm_head weight from TeacherHeadRegistry,
-    then normalizes by total active tokens across all teachers.
+    then restores the original sample order for framework-owned reduction.
     """
     from .registry import TeacherHeadRegistry
 
     logits_flat = student_logits.squeeze(0)
     unique_tids = sorted(set(teacher_ids))
-
-    total_kl_sum = torch.tensor(0.0, device=logits_flat.device)
-    total_mask_sum = torch.tensor(0.0, device=logits_flat.device)
+    kl_by_sample: list[torch.Tensor | None] = [None] * len(teacher_ids)
 
     for tid in unique_tids:
         tag = f"teacher_{tid}"
@@ -225,7 +222,6 @@ def compute_multi_teacher_kl_loss(
         )
         teacher_hs_flat = torch.cat([teacher_hs[i] for i in assigned], dim=0)
         teacher_weight_dev = teacher_weight.to(device=teacher_hs_flat.device)
-        mask_flat = torch.cat([loss_masks[i] for i in assigned], dim=0)
 
         T_resp = resp_indices.size(0)
         kl_tiles = []
@@ -243,8 +239,17 @@ def compute_multi_teacher_kl_loss(
 
             kl_tiles.append(_compute_tile_kl(s_lp, t_lp, alpha))
 
-        kl_per_token = torch.cat(kl_tiles)
-        total_kl_sum = total_kl_sum + (kl_per_token * mask_flat).sum()
-        total_mask_sum = total_mask_sum + mask_flat.sum()
+        group_kl = torch.cat(kl_tiles)
+        group_response_lengths = [response_lengths[i] for i in assigned]
+        for sample_idx, sample_kl in zip(
+            assigned,
+            group_kl.split(group_response_lengths, dim=0),
+            strict=True,
+        ):
+            kl_by_sample[sample_idx] = sample_kl
 
-    return total_kl_sum / total_mask_sum.clamp(min=1)
+    missing_samples = [i for i, sample_kl in enumerate(kl_by_sample) if sample_kl is None]
+    if missing_samples:
+        raise RuntimeError(f"Missing teacher KL for sample indices: {missing_samples}")
+
+    return torch.cat([sample_kl for sample_kl in kl_by_sample if sample_kl is not None])

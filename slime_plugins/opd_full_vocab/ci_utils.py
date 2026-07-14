@@ -5,7 +5,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from megatron.core import mpu
 
-from .loss import distributed_log_softmax
+from .kl import distributed_log_softmax
 
 
 def gather_vocab_parallel_token_log_probs(
