@@ -40,10 +40,12 @@ def opd_loss_function(args, batch, logits, sum_of_sample_mean):
     total_lengths = batch["total_lengths"]
     response_lengths = batch["response_lengths"]
     coef = args.opd_full_vocab_kl_coef if args.opd_full_vocab_kl_coef is not None else args.opd_kl_coef
+    teacher_configs = args.opd_teachers
 
     teacher_ids = batch.get("teacher_ids")
-    if teacher_ids is None or getattr(args, "num_opd_teachers", 1) <= 1:
-        teacher_weight = TeacherHeadRegistry.get("teacher")
+    if len(teacher_configs) == 1:
+        teacher_cfg = teacher_configs[0]
+        teacher_weight = TeacherHeadRegistry.require(teacher_cfg["tag"])
         kl_per_token = compute_full_vocab_kl_per_token(
             student_logits=logits,
             teacher_hs=batch["teacher_response_hidden_states"],
@@ -53,16 +55,25 @@ def opd_loss_function(args, batch, logits, sum_of_sample_mean):
             tile_size=args.opd_full_vocab_kl_tile_size,
             alpha=args.opd_full_vocab_kl_alpha,
         )
-    else:
+    elif len(teacher_configs) > 1:
+        if teacher_ids is None:
+            raise ValueError("Multi-teacher OPD requires teacher_ids in the training batch")
+        teacher_weights = {}
+        for teacher_cfg in teacher_configs:
+            teacher_weights[teacher_cfg["id"]] = TeacherHeadRegistry.require(teacher_cfg["tag"])
+
         kl_per_token = compute_multi_teacher_kl_per_token(
             student_logits=logits,
             teacher_hs=batch["teacher_response_hidden_states"],
             teacher_ids=teacher_ids,
+            teacher_weights=teacher_weights,
             total_lengths=total_lengths,
             response_lengths=response_lengths,
             tile_size=args.opd_full_vocab_kl_tile_size,
             alpha=args.opd_full_vocab_kl_alpha,
         )
+    else:
+        raise RuntimeError("OPD custom loss requires at least one configured teacher")
 
     kl = sum_of_sample_mean(kl_per_token)
     loss = coef * kl

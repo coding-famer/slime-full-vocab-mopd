@@ -123,14 +123,14 @@ class MegatronTrainRayActor(TrainRayActor):
         # Load teacher model(s) for Megatron-based on-policy distillation
         if with_opd_teacher:
             for teacher_cfg in args.opd_teachers:
-                tag = teacher_cfg["name"]
+                tag = teacher_cfg["tag"]
                 path = teacher_cfg["load"]
                 self.load_other_checkpoint(tag, path)
                 if getattr(args, "opd_full_vocab_kl", False) and mpu.is_pipeline_last_stage():
                     from slime_plugins.opd_full_vocab.capture import get_lm_head_weight
                     from slime_plugins.opd_full_vocab.registry import TeacherHeadRegistry
 
-                    TeacherHeadRegistry.set(tag, get_lm_head_weight(self.model))
+                    TeacherHeadRegistry.register(tag, get_lm_head_weight(self.model))
 
         if self.args.keep_old_actor:
             # Load old_actor checkpoint
@@ -505,11 +505,33 @@ class MegatronTrainRayActor(TrainRayActor):
                         )
                     )
 
-                # Forward teacher model(s) to get teacher_log_probs for Megatron-based OPD
-                if "teacher" in self.weights_backuper.backup_tags:
+                # Forward teacher model(s) to get teacher_log_probs for Megatron-based OPD.
+                teacher_configs = getattr(self.args, "opd_teachers", [])
+                teacher_ids = rollout_data.get("teacher_ids")
+                if teacher_configs and teacher_ids is not None:
+                    if len(teacher_ids) != len(rollout_data["tokens"]):
+                        raise ValueError(
+                            f"teacher_ids/token count mismatch: {len(teacher_ids)} vs {len(rollout_data['tokens'])}"
+                        )
+                    invalid_teacher_ids = [
+                        teacher_id
+                        for teacher_id in teacher_ids
+                        if isinstance(teacher_id, bool)
+                        or not isinstance(teacher_id, int)
+                        or not 0 <= teacher_id < len(teacher_configs)
+                    ]
+                    if invalid_teacher_ids:
+                        raise ValueError(
+                            f"teacher_ids must be integers in [0, {len(teacher_configs) - 1}], "
+                            f"got {invalid_teacher_ids!r}"
+                        )
+
+                if len(teacher_configs) == 1:
+                    teacher_cfg = teacher_configs[0]
+                    teacher_tag = teacher_cfg["tag"]
                     if self.args.use_routing_replay:
                         os.environ["ROUTING_REPLAY_STAGE"] = "fallthrough"
-                    self._switch_model("teacher")
+                    self._switch_model(teacher_tag)
                     rollout_data.update(
                         self.compute_log_prob(
                             data_iterator,
@@ -524,26 +546,29 @@ class MegatronTrainRayActor(TrainRayActor):
                             )
                             from slime_plugins.opd_full_vocab.registry import TeacherHeadRegistry
 
+                            teacher_head = TeacherHeadRegistry.require(teacher_tag)
                             assert_reconstructed_token_log_probs_close(
-                                name="teacher",
+                                name=teacher_cfg["name"],
                                 hidden_states=rollout_data["teacher_response_hidden_states"],
-                                lm_head_weight=TeacherHeadRegistry.get("teacher"),
+                                lm_head_weight=teacher_head,
                                 reference_log_probs=rollout_data["teacher_log_probs"],
                                 tokens=rollout_data["tokens"],
                                 response_lengths=rollout_data["response_lengths"],
                                 rollout_temperature=getattr(self.args, "rollout_temperature", 1.0),
                             )
-                elif self.args.num_opd_teachers > 1 and "teacher_ids" in rollout_data:
+                elif len(teacher_configs) > 1:
+                    if teacher_ids is None:
+                        raise ValueError("Multi-teacher OPD requires teacher_id metadata for every sample")
                     if self.args.use_routing_replay:
                         os.environ["ROUTING_REPLAY_STAGE"] = "fallthrough"
-                    teacher_ids = rollout_data["teacher_ids"]
                     n_samples = len(teacher_ids)
                     unique_tids = sorted(set(teacher_ids))
+                    teacher_configs_by_id = {teacher_cfg["id"]: teacher_cfg for teacher_cfg in teacher_configs}
                     all_teacher_hs = [None] * n_samples
                     all_teacher_log_probs = [None] * n_samples
 
                     for tid in unique_tids:
-                        self._switch_model(f"teacher_{tid}")
+                        self._switch_model(teacher_configs_by_id[tid]["tag"])
                         result = self.compute_log_prob(data_iterator, num_microbatches, store_prefix="teacher_")
                         if mpu.is_pipeline_last_stage():
                             for i, t in enumerate(teacher_ids):

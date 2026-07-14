@@ -749,7 +749,14 @@ class RolloutManager:
         if samples[0].teacher_log_probs is not None:
             train_data["teacher_log_probs"] = [sample.teacher_log_probs for sample in samples]
 
-        if any(s.metadata and "teacher_id" in s.metadata for s in samples):
+        samples_with_teacher_id = [s.metadata is not None and "teacher_id" in s.metadata for s in samples]
+        if len(getattr(self.args, "opd_teachers", [])) > 1 and not all(samples_with_teacher_id):
+            missing_indices = [i for i, has_teacher_id in enumerate(samples_with_teacher_id) if not has_teacher_id]
+            raise ValueError(
+                f"Multi-teacher OPD requires teacher_id metadata; missing sample indices: {missing_indices}"
+            )
+
+        if any(samples_with_teacher_id):
             train_data["teacher_ids"] = [
                 s.metadata["teacher_id"] if s.metadata and "teacher_id" in s.metadata else 0 for s in samples
             ]

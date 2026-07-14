@@ -192,6 +192,7 @@ def compute_multi_teacher_kl_per_token(
     student_logits: torch.Tensor,
     teacher_hs: list[torch.Tensor],
     teacher_ids: list[int],
+    teacher_weights: dict[int, torch.Tensor],
     total_lengths: list[int],
     response_lengths: list[int],
     tile_size: int = 128,
@@ -199,21 +200,18 @@ def compute_multi_teacher_kl_per_token(
 ) -> torch.Tensor:
     """Compute multi-teacher KL values in the original sample/response order.
 
-    Groups samples by teacher_id, computes KL for each group using
-    the corresponding teacher's lm_head weight from TeacherHeadRegistry,
-    then restores the original sample order for framework-owned reduction.
+    Groups samples by teacher_id, computes KL for each group using the explicit
+    id-to-lm-head mapping, then restores the original sample order for
+    framework-owned reduction.
     """
-    from .registry import TeacherHeadRegistry
-
     logits_flat = student_logits.squeeze(0)
     unique_tids = sorted(set(teacher_ids))
     kl_by_sample: list[torch.Tensor | None] = [None] * len(teacher_ids)
 
     for tid in unique_tids:
-        tag = f"teacher_{tid}"
-        teacher_weight = TeacherHeadRegistry.get(tag)
+        teacher_weight = teacher_weights.get(tid)
         if teacher_weight is None:
-            continue
+            raise RuntimeError(f"Teacher weight is not provided for teacher_id={tid}")
 
         assigned = [i for i, t in enumerate(teacher_ids) if t == tid]
 

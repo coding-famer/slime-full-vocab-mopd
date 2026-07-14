@@ -1676,7 +1676,8 @@ def parse_critic_args(actor_args, megatron_config_path):
 def parse_opd_teachers_from_config(config_path: str) -> list[dict]:
     """Parse role=teacher entries from megatron config YAML for multi-teacher OPD.
 
-    Returns list of dicts: [{"name": "teacher_0", "load": path, "ckpt_step": N|None}, ...]
+    ``id`` is the sample routing key, ``tag`` is the internal checkpoint/registry
+    key, and ``name`` is display-only metadata from the config.
     """
     with open(config_path) as f:
         raw_config = yaml.safe_load(f) or {}
@@ -1685,30 +1686,24 @@ def parse_opd_teachers_from_config(config_path: str) -> list[dict]:
     if not isinstance(megatron_entries, list):
         return []
 
+    teacher_entries = [entry for entry in megatron_entries if entry.get("role") == "teacher"]
     teachers = []
-    for entry in megatron_entries:
-        if entry.get("role") != "teacher":
-            continue
-        overrides = entry.get("overrides", {})
+    for teacher_id, entry in enumerate(teacher_entries):
+        overrides = entry.get("overrides") or {}
         if "load" not in overrides:
             raise ValueError(
                 f"Teacher entry '{entry.get('name', '?')}' in megatron config " f"must specify 'load' in overrides."
             )
+        tag = "teacher" if len(teacher_entries) == 1 else f"teacher_{teacher_id}"
         teachers.append(
             {
-                "name": entry.get("name", f"teacher_{len(teachers)}"),
+                "id": teacher_id,
+                "tag": tag,
+                "name": entry.get("name") or tag,
                 "load": overrides["load"],
                 "ckpt_step": overrides.get("ckpt_step"),
             }
         )
-
-    # Single teacher without explicit name must use "teacher" to match backup_tags check in actor.py
-    if (
-        len(teachers) == 1
-        and "name"
-        not in megatron_entries[next(i for i, e in enumerate(megatron_entries) if e.get("role") == "teacher")]
-    ):
-        teachers[0]["name"] = "teacher"
 
     return teachers
 
@@ -1871,10 +1866,15 @@ def slime_validate_args(args):
             opd_teachers = parse_opd_teachers_from_config(args.megatron_config_path)
         if not opd_teachers and args.opd_teacher_load:
             opd_teachers = [
-                {"name": "teacher", "load": args.opd_teacher_load, "ckpt_step": args.opd_teacher_ckpt_step}
+                {
+                    "id": 0,
+                    "tag": "teacher",
+                    "name": "teacher",
+                    "load": args.opd_teacher_load,
+                    "ckpt_step": args.opd_teacher_ckpt_step,
+                }
             ]
         args.opd_teachers = opd_teachers
-        args.num_opd_teachers = len(opd_teachers)
     else:
         # If OPD is not enabled, opd_teacher_load should not be set
         if args.opd_teacher_load is not None:
