@@ -55,7 +55,8 @@ def execute():
         "--max-tokens-per-gpu 4096 "
     )
 
-    # OPD with same model as teacher (self-distillation for KL≈0 validation)
+    # OPD with same model as teacher (self-distillation for KL≈0 validation).
+    # Full-vocab KL is a user-provided custom loss (examples/mopd/opd_loss.py).
     opd_args = (
         "--use-opd "
         "--opd-type megatron "
@@ -65,6 +66,8 @@ def execute():
         "--opd-full-vocab-kl-alpha 0.0 "
         "--opd-full-vocab-kl-coef 0.1 "
         "--opd-full-vocab-kl-tile-size 64 "
+        "--loss-type custom_loss "
+        "--custom-loss-function-path examples.mopd.opd_loss.opd_loss_function "
     )
 
     grpo_args = (

@@ -750,8 +750,7 @@ def compute_advantages_and_returns(args: Namespace, rollout_data: RolloutBatch) 
         raise NotImplementedError(f"advantage_estimator {args.advantage_estimator} is not supported. ")
 
     # Apply on-policy distillation KL penalty to advantages (orthogonal to advantage estimator)
-    # When opd_full_vocab_kl is enabled, KL is applied as auxiliary loss in policy_loss_function instead.
-    if args.use_opd and not getattr(args, "opd_full_vocab_kl", False):
+    if args.use_opd:
         apply_opd_kl_to_advantages(
             args=args,
             rollout_data=rollout_data,
@@ -1057,47 +1056,6 @@ def policy_loss_function(
 
         loss = loss + args.kl_loss_coef * kl_loss
 
-    # Full-vocabulary KL as auxiliary loss (OPD)
-    opd_full_vocab_kl_loss = None
-    if getattr(args, "opd_full_vocab_kl", False) and batch.get("teacher_response_hidden_states"):
-        from slime_plugins.opd_full_vocab.loss import compute_full_vocab_kl_loss
-        from slime_plugins.opd_full_vocab.registry import TeacherHeadRegistry
-
-        opd_kl_coef = args.opd_full_vocab_kl_coef if args.opd_full_vocab_kl_coef is not None else args.opd_kl_coef
-        teacher_ids_mb = batch.get("teacher_ids")
-
-        if teacher_ids_mb is None or getattr(args, "num_opd_teachers", 1) <= 1:
-            teacher_weight = TeacherHeadRegistry.get("teacher")
-            if teacher_weight is not None:
-                opd_full_vocab_kl_loss = compute_full_vocab_kl_loss(
-                    student_logits=logits,
-                    teacher_hs=batch["teacher_response_hidden_states"],
-                    teacher_weight=teacher_weight,
-                    total_lengths=total_lengths,
-                    response_lengths=response_lengths,
-                    loss_masks=batch["loss_masks"],
-                    tile_size=args.opd_full_vocab_kl_tile_size,
-                    alpha=args.opd_full_vocab_kl_alpha,
-                )
-        else:
-            from slime_plugins.opd_full_vocab.loss import compute_multi_teacher_kl_loss
-
-            opd_full_vocab_kl_loss = compute_multi_teacher_kl_loss(
-                student_logits=logits,
-                teacher_hs=batch["teacher_response_hidden_states"],
-                teacher_ids=teacher_ids_mb,
-                total_lengths=total_lengths,
-                response_lengths=response_lengths,
-                loss_masks=batch["loss_masks"],
-                tile_size=args.opd_full_vocab_kl_tile_size,
-                alpha=args.opd_full_vocab_kl_alpha,
-            )
-
-        if opd_full_vocab_kl_loss is not None:
-            # TODO: add back this
-            loss = loss + opd_kl_coef * opd_full_vocab_kl_loss
-            # loss = opd_kl_coef * opd_full_vocab_kl_loss
-
     # make sure the gradient could backprop correctly.
     if log_probs.numel() == 0:
         loss += 0 * logits.sum()
@@ -1120,9 +1078,6 @@ def policy_loss_function(
 
     if args.use_kl_loss:
         reported_loss["kl_loss"] = kl_loss.clone().detach()
-
-    if opd_full_vocab_kl_loss is not None:
-        reported_loss["opd_full_vocab_kl_loss"] = opd_full_vocab_kl_loss.clone().detach()
 
     if args.get_mismatch_metrics or args.use_tis:
         # Aggregate mismatch/TIS/RS related metrics with the *pre-RS* masks.
